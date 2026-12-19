@@ -453,6 +453,68 @@ fn categories_come_from_source_contents_and_dependents() {
 }
 
 #[test]
+fn a_mod_of_only_language_files_is_a_translation_but_a_font_mod_is_not() {
+    let tmp = tempfile::tempdir().unwrap();
+    let local = tmp.path().join("Mods");
+    add_mod(&local, "base", &about("Test.Base", "Base", &[]), &["Defs"]);
+    add_mod(
+        &local,
+        "translated",
+        &about("Test.Base.ru", "Base Rus", &["Test.Base"]),
+        &[
+            "1.6/Languages/Russian/Keyed",
+            "1.6/Languages/Russian/DefInjected",
+        ],
+    );
+    // Language files that name only the game itself are no translation of
+    // another mod: they recolour the game's own labels, so they stay Content.
+    add_mod(
+        &local,
+        "colours",
+        &about("Test.Colours", "Colours", &["Ludeon.RimWorld"]),
+        &["Languages/Russian/Keyed"],
+    );
+    add_mod(
+        &local,
+        "font",
+        &about("Test.Font", "Font", &[]),
+        &["1.6/Assemblies", "Common/Languages/Russian/Keyed", "Source"],
+    );
+    // An assemblies folder counts only with a dll in it; the source beside
+    // the languages is ignored, as the game ignores it.
+    add_dll(&local, "font/1.6/Assemblies/Font.dll");
+    let data = tmp.path().join("Data");
+    add_mod(
+        &data,
+        "Core",
+        &about("Ludeon.RimWorld", "Core", &[]),
+        &["Defs"],
+    );
+    let roots = [
+        ModRoot {
+            path: data,
+            source: Source::Official,
+        },
+        ModRoot {
+            path: local,
+            source: Source::Local,
+        },
+    ];
+    let library = build(scan(&roots), &[], "1.6");
+    let category = |name: &str| {
+        library
+            .inactive
+            .iter()
+            .find(|m| m.name == name)
+            .unwrap()
+            .category
+    };
+    assert_eq!(category("Base Rus"), Category::Translations);
+    assert_eq!(category("Colours"), Category::Content);
+    assert_eq!(category("Font"), Category::Content);
+}
+
+#[test]
 fn a_mod_that_asks_to_load_before_the_game_is_a_loader_and_so_is_one_ahead_of_it() {
     let tmp = tempfile::tempdir().unwrap();
     let (data, local) = (tmp.path().join("Data"), tmp.path().join("Mods"));

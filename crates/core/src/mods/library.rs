@@ -79,6 +79,7 @@ impl Installed {
             (k.patches, named("patches")),
             (k.assemblies, named("code")),
             (k.textures, named("textures")),
+            (k.langs, named("translations")),
         ]
         .iter()
         .filter(|(present, _)| *present)
@@ -111,8 +112,10 @@ fn content_folders(mod_root: &Path) -> Vec<(String, PathBuf)> {
             }
             let name = entry.file_name().to_string_lossy().to_lowercase();
             match name.as_str() {
-                "defs" | "patches" | "assemblies" | "textures" => found.push((name, entry.path())),
-                "about" | "source" | "languages" | "sounds" | ".git" => {}
+                "defs" | "patches" | "assemblies" | "textures" | "languages" => {
+                    found.push((name, entry.path()))
+                }
+                "about" | "source" | "sounds" | ".git" => {}
                 _ => pending.push(entry.path()),
             }
         }
@@ -141,6 +144,7 @@ fn kinds(mod_root: &Path) -> Kinds {
             "defs" => found.defs = true,
             "patches" => found.patches = true,
             "assemblies" => found.assemblies |= !loadfolders::dlls(&dir).is_empty(),
+            "languages" => found.langs = true,
             _ => found.textures = true,
         }
     }
@@ -626,12 +630,31 @@ pub fn build(mods: Vec<Installed>, active: &[String], game_version: &str) -> Lib
         }
     }
     let ahead = before_game(&mods, game_version);
+    // The game and its expansions, by folded id: naming only these is not
+    // translating another mod.
+    let official: HashSet<String> = mods
+        .iter()
+        .filter(|m| m.source == Source::Official)
+        .filter_map(Installed::key)
+        .collect();
     let standing = |m: &Installed| {
         let key = m.key();
+        let translates_another = m.about.as_ref().is_ok_and(|about| {
+            let mut named = about
+                .dependencies
+                .for_version(game_version)
+                .iter()
+                .chain(about.load_after.for_version(game_version));
+            named.any(|dep| {
+                let dep = id::fold(dep);
+                key.as_ref() != Some(&dep) && !official.contains(&dep)
+            })
+        });
         Standing {
             official: m.source == Source::Official,
             before_game: key.as_ref().is_some_and(|k| ahead.contains(k)),
             dependents: key.and_then(|k| dependents.get(&k).copied()).unwrap_or(0),
+            translates_another,
         }
     };
     let category = |m: &Installed| classify(m.kinds, &m.code.facts, standing(m));
