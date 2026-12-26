@@ -6,7 +6,7 @@ use crate::ui::shell::Shell;
 use crate::ui::theme::{self, Theme};
 use crate::ui::widgets::watch::{self, Seen};
 use crate::ui::{Options, install};
-use crate::workspace::browse::{Offer, Related};
+use crate::workspace::browse::{Offer, Related, Sort};
 use gpui::{AppContext, Entity, HeadlessAppContext, Pixels, Point, Size, WindowHandle, size};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -162,15 +162,15 @@ fn a_related_list_replaces_the_results_until_back() {
     wait(&mut cx, &workshop, "the requirements", |w| !w.searching);
     cx.update(|cx| {
         let w = workshop.read(cx);
-        let (_, id, title) = w.related.as_ref().unwrap();
+        let (_, id, title) = w.related.last().unwrap();
         assert_eq!(id, "3100000002");
         assert!(!title.is_empty(), "the subject's title is known");
     });
-    cx.update(|cx| workshop.update(cx, |w, cx| w.back(cx)));
+    cx.update(|cx| workshop.update(cx, |w, cx| w.leave(0, cx)));
     wait(&mut cx, &workshop, "the results again", |w| !w.searching);
     cx.update(|cx| {
         let w = workshop.read(cx);
-        assert!(w.related.is_none());
+        assert!(w.related.is_empty());
         assert_eq!(w.rows.len(), all);
     });
 }
@@ -188,7 +188,7 @@ fn filters_narrow_an_author_s_mods_and_stay_on_them() {
                 .collect()
         })
     };
-    let related = |w: &Workshop| w.related.as_ref().map(|(which, _, _)| *which);
+    let related = |w: &Workshop| w.related.last().map(|(which, _, _)| *which);
     cx.update(|cx| {
         workshop.update(cx, |w, cx| {
             w.show_related("3100000002".into(), Related::SameAuthor, cx)
@@ -213,12 +213,248 @@ fn filters_narrow_an_author_s_mods_and_stay_on_them() {
         );
     });
 
-    cx.update(|cx| workshop.update(cx, |w, cx| w.clear_all(cx)));
+    cx.update(|cx| workshop.update(cx, |w, cx| w.clear_filter("tag:1.5".into(), cx)));
     wait(&mut cx, &workshop, "all of them again", |w| !w.searching);
     assert_eq!(ids(&mut cx), all);
-    cx.update(|cx| workshop.update(cx, |w, cx| w.search(String::new(), cx)));
+    cx.update(|cx| workshop.update(cx, |w, cx| w.clear_all(cx)));
     wait(&mut cx, &workshop, "the search", |w| !w.searching);
     assert_eq!(cx.update(|cx| related(workshop.read(cx))), None);
+}
+
+#[test]
+fn an_author_is_a_filter_the_search_is_made_within_and_taken_up_again_without() {
+    let (_tmp, mut cx, _shell, workshop) = opened(1.0, &first_window, None);
+    let act = |cx: &mut HeadlessAppContext,
+               act: &dyn Fn(&mut Workshop, &mut gpui::Context<Workshop>)| {
+        cx.update(|cx| workshop.update(cx, |w, cx| act(w, cx)));
+        wait(cx, &workshop, "the results", |w| !w.searching);
+        cx.update(|cx| {
+            let w = workshop.read(cx);
+            let text = w.asked.as_ref().unwrap().text.clone();
+            assert_eq!(w.field.read(cx).text(), text);
+            let mut ids: Vec<String> = w.rows.iter().map(|r| r.id.clone()).collect();
+            ids.sort();
+            let name = w.related.last().cloned().map(|(_, _, name)| name);
+            (name, text, ids)
+        })
+    };
+    let extras = Some("Fixture Storage Extras".to_string());
+    let by = |id: &'static str| {
+        move |w: &mut Workshop, cx: &mut gpui::Context<Workshop>| {
+            w.show_related(id.into(), Related::SameAuthor, cx)
+        }
+    };
+    let searched = act(&mut cx, &|w, cx| w.search("extras".into(), cx));
+    assert_eq!(searched.2, ["3100000002"]);
+
+    let (author, text, all) = act(&mut cx, &by("3100000002"));
+    assert_eq!((author, text.as_str()), (extras.clone(), ""));
+    assert_eq!(all, ["3100000001", "3100000002", "3100000004"]);
+    assert_eq!(act(&mut cx, &|w, cx| w.leave(0, cx)), searched);
+
+    act(&mut cx, &by("3100000002"));
+    let (author, _, ids) = act(&mut cx, &|w, cx| w.search("royal".into(), cx));
+    assert_eq!((author, ids), (extras.clone(), vec!["3100000004".into()]));
+    let (author, _, ids) = act(&mut cx, &|w, cx| w.search(String::new(), cx));
+    assert_eq!((author, ids), (extras, all));
+    act(&mut cx, &|w, cx| w.search("harmony".into(), cx));
+    let (author, text, ids) = act(&mut cx, &|w, cx| w.leave(0, cx));
+    assert_eq!((author, text.as_str()), (None, "harmony"));
+    assert!(ids.iter().any(|id| id == ACTIVE));
+
+    act(&mut cx, &by(ACTIVE));
+    let (author, _, ids) = act(&mut cx, &|w, cx| w.search("w:3100000005".into(), cx));
+    assert_eq!((author, ids), (None, vec!["3100000005".into()]));
+    let (author, _, _) = act(&mut cx, &by("3100000005"));
+    assert_eq!(author.as_deref(), Some("Fixture Deutsch"));
+    let (author, _, _) = act(&mut cx, &|w, cx| w.show_collections(true, cx));
+    assert_eq!(author, None);
+}
+
+#[test]
+fn the_same_author_is_offered_without_a_name_only_with_a_key() {
+    let (_tmp, mut cx, shell, workshop) = opened(1.0, &first_window, None);
+    let mut offered = |id: &str, key_mode: bool, collection: bool| {
+        cx.update(|cx| workshop.update(cx, |w, cx| w.select(id.to_string(), cx)));
+        wait(&mut cx, &workshop, "the item", |w| {
+            w.opened
+                .shown
+                .as_ref()
+                .is_some_and(|s| s.row.id == id && s.loaded)
+        });
+        watch::start();
+        cx.update(|cx| {
+            workshop.update(cx, |w, cx| {
+                w.key_mode = key_mode;
+                let shown = w.opened.shown.as_mut().unwrap();
+                std::rc::Rc::get_mut(shown).unwrap().collection = collection;
+                cx.notify()
+            })
+        });
+        cx.update_window(shell.into(), |_, window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx)
+        })
+        .unwrap();
+        let seen = watch::take();
+        assert!(seen.iter().any(|s| s.text == "Needed by"));
+        seen.iter().any(|s| s.text == "Same author")
+    };
+    let (named, unnamed) = ("3100000002", "3100000003");
+    assert!(offered(named, false, false) && offered(named, true, false));
+    assert!(!offered(unnamed, false, false) && offered(unnamed, true, false));
+    assert!(!offered(unnamed, true, true), "a collection is not a mod");
+}
+
+#[test]
+fn what_needs_a_mod_is_searched_filtered_and_left_for_the_list_it_was_opened_from() {
+    let (_tmp, mut cx, _shell, workshop) = opened(1.0, &first_window, None);
+    let act = |cx: &mut HeadlessAppContext,
+               act: &dyn Fn(&mut Workshop, &mut gpui::Context<Workshop>)| {
+        cx.update(|cx| workshop.update(cx, |w, cx| act(w, cx)));
+        wait(cx, &workshop, "the results", |w| !w.searching);
+        cx.update(|cx| {
+            let w = workshop.read(cx);
+            let mut ids: Vec<String> = w.rows.iter().map(|r| r.id.clone()).collect();
+            ids.sort();
+            (w.related.last().map(|(which, ..)| *which), ids)
+        })
+    };
+    let needed = Some(Related::NeededBy);
+    let (which, all) = act(&mut cx, &|w, cx| {
+        w.show_related(ACTIVE.into(), Related::NeededBy, cx)
+    });
+    assert_eq!((which, all.len()), (needed, 4));
+    let (which, ids) = act(&mut cx, &|w, cx| w.search("storage".into(), cx));
+    assert_eq!(which, needed);
+    assert_eq!(ids, ["3100000001", "3100000002"]);
+    let (which, ids) = act(&mut cx, &|w, cx| w.toggle_tag("1.5".into(), true, cx));
+    assert_eq!((which, ids), (needed, vec!["3100000001".into()]));
+    let (which, _) = act(&mut cx, &|w, cx| {
+        w.show_related("3100000002".into(), Related::Requires, cx)
+    });
+    assert_eq!(which, Some(Related::Requires));
+    assert_eq!(act(&mut cx, &|w, cx| w.clear_all(cx)).0, None);
+
+    cx.update(|cx| {
+        workshop.update(cx, |w, cx| {
+            (w.key_mode, w.collections) = (true, true);
+            w.show_related(ACTIVE.into(), Related::NeededBy, cx);
+            assert!(!w.collections);
+            w.search("storage".into(), cx);
+            w.leave(0, cx);
+            assert!(w.collections && w.related.is_empty());
+            assert_eq!(w.asked.as_ref().unwrap().text, "storage");
+        })
+    });
+}
+
+#[test]
+fn related_lists_narrow_one_another_and_each_is_left_alone() {
+    let (_tmp, mut cx, _shell, workshop) = opened(1.0, &first_window, None);
+    let act = |cx: &mut HeadlessAppContext,
+               act: &dyn Fn(&mut Workshop, &mut gpui::Context<Workshop>)| {
+        cx.update(|cx| workshop.update(cx, |w, cx| act(w, cx)));
+        wait(cx, &workshop, "the results", |w| !w.searching);
+        cx.update(|cx| {
+            let w = workshop.read(cx);
+            let mut ids: Vec<String> = w.rows.iter().map(|r| r.id.clone()).collect();
+            ids.sort();
+            let shown: Vec<Related> = w.related.iter().map(|(which, ..)| *which).collect();
+            (shown, w.asked.as_ref().unwrap().text.clone(), ids)
+        })
+    };
+    let show = |id: &'static str, which: Related| {
+        move |w: &mut Workshop, cx: &mut gpui::Context<Workshop>| {
+            w.show_related(id.into(), which, cx)
+        }
+    };
+    use Related::{NeededBy, Requires, SameAuthor};
+    let (one, two, four) = ("3100000001", "3100000002", "3100000004");
+    let searched = act(&mut cx, &|w, cx| w.search("fixture".into(), cx));
+
+    act(&mut cx, &show(ACTIVE, NeededBy));
+    let (shown, _, ids) = act(&mut cx, &show(two, SameAuthor));
+    assert_eq!(shown, [NeededBy, SameAuthor]);
+    assert_eq!(ids, [one, two, four]);
+    let (_, _, ids) = act(&mut cx, &|w, cx| w.search("storage".into(), cx));
+    assert_eq!(ids, [one, two]);
+    let (shown, text, ids) = act(&mut cx, &show(one, NeededBy));
+    assert_eq!(shown, [NeededBy, SameAuthor, NeededBy]);
+    assert_eq!((text.as_str(), ids), ("storage", vec![two.to_string()]));
+    assert_eq!(act(&mut cx, &show(one, NeededBy)).0.len(), 3);
+
+    let (shown, _, ids) = act(&mut cx, &show(ACTIVE, SameAuthor));
+    assert_eq!(shown, [NeededBy, NeededBy, SameAuthor]);
+    assert!(ids.is_empty(), "no mod of its author needs both");
+    let (shown, text, ids) = act(&mut cx, &|w, cx| w.leave(2, cx));
+    assert_eq!(
+        (shown, text.as_str()),
+        (vec![NeededBy, NeededBy], "storage")
+    );
+    assert_eq!(ids, [two]);
+
+    let (shown, text, _) = act(&mut cx, &show(two, Requires));
+    assert_eq!((shown, text.as_str()), (vec![Requires], ""));
+    act(&mut cx, &|w, cx| w.clear_all(cx));
+
+    act(&mut cx, &|w, cx| w.search("fixture".into(), cx));
+    act(&mut cx, &show(ACTIVE, NeededBy));
+    act(&mut cx, &show(two, SameAuthor));
+    assert_eq!(act(&mut cx, &|w, cx| w.leave(0, cx)).0, [SameAuthor]);
+    assert_eq!(act(&mut cx, &|w, cx| w.leave(0, cx)), searched);
+}
+
+#[test]
+fn a_related_list_is_sorted_and_the_sort_of_the_search_comes_back() {
+    let (_tmp, mut cx, _shell, workshop) = opened(1.0, &first_window, None);
+    let act = |cx: &mut HeadlessAppContext,
+               act: &dyn Fn(&mut Workshop, &mut gpui::Context<Workshop>)| {
+        cx.update(|cx| workshop.update(cx, |w, cx| act(w, cx)));
+        wait(cx, &workshop, "the results", |w| !w.searching);
+        cx.update(|cx| {
+            let w = workshop.read(cx);
+            let ids: Vec<String> = w.rows.iter().map(|r| r.id.clone()).collect();
+            let chosen = w.sorts.iter().find(|sort| sort.chosen).unwrap().id;
+            let offered: Vec<&str> = w.sorts.iter().map(|sort| sort.id).collect();
+            (chosen, offered, ids)
+        })
+    };
+    let (one, two, four) = ("3100000001", "3100000002", "3100000004");
+    cx.update(|cx| {
+        workshop.update(cx, |w, _| {
+            w.offered = vec![
+                Sort::Relevance,
+                Sort::Trending { days: 7 },
+                Sort::MostRecent,
+            ];
+            w.wanted_sort = "trending7".into();
+            w.settle_sort();
+            assert!(
+                w.sorts
+                    .iter()
+                    .any(|sort| sort.chosen && sort.id == "trending7")
+            );
+        })
+    });
+    let (chosen, offered, ids) = act(&mut cx, &|w, cx| {
+        w.show_related(two.into(), Related::SameAuthor, cx)
+    });
+    assert_eq!(chosen, "recent");
+    assert_eq!(offered, ["subscribed", "recent", "updated"]);
+    assert_eq!(ids, [four, two, one]);
+    assert_eq!(
+        cx.update(|cx| workshop.read(cx).wanted_sort.clone()),
+        "trending7"
+    );
+
+    let (_, _, ids) = act(&mut cx, &|w, cx| w.choose_sort("subscribed", cx));
+    assert_eq!(ids, [one, four, two]);
+    let (_, _, ids) = act(&mut cx, &|w, cx| w.choose_sort("updated", cx));
+    assert_eq!(ids, [four, one, two]);
+    let (_, offered, _) = act(&mut cx, &|w, cx| w.search("storage".into(), cx));
+    assert_eq!(offered[0], "relevance");
+    assert_eq!(cx.update(|cx| workshop.read(cx).related.len()), 1);
 }
 
 /// Where `text` is drawn once `act` is done, by nothing but what `act` changed.
