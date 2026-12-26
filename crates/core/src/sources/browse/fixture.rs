@@ -180,6 +180,10 @@ impl Browse for Fixture {
         self.index.get(id)
     }
 
+    fn figures(&self, id: &str) -> Option<Record> {
+        self.index.figures(id)
+    }
+
     fn app_name(&self, app_id: &str) -> Option<String> {
         self.index.app_name(app_id).map(str::to_string)
     }

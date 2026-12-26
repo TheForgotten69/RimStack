@@ -29,10 +29,10 @@ const SCREENSHOTS: usize = 8;
 #[derive(Clone)]
 enum View {
     Search(Asked),
-    Related(Related, String, Picked),
+    Related(Vec<(Related, String)>, Asked),
 }
 
-type Found = Result<(Results, String), Error>;
+type Found = Result<Results, Error>;
 
 #[derive(Default)]
 struct Opened {
@@ -41,6 +41,12 @@ struct Opened {
     preview: (String, Option<PathBuf>),
     shots: (Vec<String>, Vec<PathBuf>),
     images: HashMap<String, String>,
+}
+
+struct SetAside {
+    /// None once another was typed.
+    text: Option<String>,
+    collections: bool,
 }
 
 const READS: Changes = Changes::COMMUNITY
@@ -61,6 +67,7 @@ pub struct Workshop {
     problem: String,
     key_mode: bool,
     offered: Vec<Sort>,
+    offered_related: Vec<Sort>,
     wanted_sort: String,
     sorts: Vec<SortOffer>,
     sort_label: String,
@@ -68,7 +75,11 @@ pub struct Workshop {
     collections: bool,
     notice: Option<Sentence>,
     asked: Option<Asked>,
-    related: Option<(Related, String, String)>,
+    /// The applied related filters. A mod must match all of them to be shown. Each holds the
+    /// kind of relation, the ID of the mod or collection it was opened from, and that item's title.
+    related: Vec<(Related, String, String)>,
+    /// The search as it was before the first related filter was applied.
+    set_aside: Option<SetAside>,
     search_loaded: usize,
     reached: usize,
     rows: Rc<Vec<Row>>,
@@ -122,6 +133,7 @@ impl Workshop {
             problem: String::new(),
             key_mode: false,
             offered: Vec::new(),
+            offered_related: Vec::new(),
             wanted_sort: String::new(),
             sorts: Vec::new(),
             sort_label: String::new(),
@@ -129,7 +141,8 @@ impl Workshop {
             collections: false,
             notice: None,
             asked: None,
-            related: None,
+            related: Vec::new(),
+            set_aside: None,
             search_loaded: 0,
             reached: 0,
             rows: Rc::default(),
@@ -214,6 +227,7 @@ impl Workshop {
             },
             |workshop, defaults, cx| {
                 workshop.offered = defaults.sorts;
+                workshop.offered_related = defaults.related_sorts;
                 workshop.key_mode = defaults.key_mode;
                 if !defaults.key_mode {
                     workshop.collections = false;
@@ -246,7 +260,11 @@ impl Workshop {
 
     fn settle_sort(&mut self) {
         let words = self.words();
-        let offered = offers(&self.offered, words, self.key_mode);
+        // With no search text, "relevance" means Steam's own ranking, which isn't available for related lists.
+        let offered = match self.related.is_empty() {
+            true => offers(&self.offered, words, self.key_mode),
+            false => offers(&self.offered_related, words, false),
+        };
         let id = effective(&self.wanted_sort, &offered, words);
         self.sort_label = offered
             .iter()
@@ -262,10 +280,13 @@ impl Workshop {
     }
 
     fn current_view(&self) -> Option<View> {
-        match &self.related {
-            Some((which, id, _)) => Some(View::Related(*which, id.clone(), self.picked())),
-            None => self.asked.clone().map(View::Search),
+        if self.related.is_empty() {
+            return self.asked.clone().map(View::Search);
         }
+        let related = self.related.iter();
+        let related = related.map(|(which, id, _)| (*which, id.clone())).collect();
+        let asked = self.asked.clone().unwrap_or_default();
+        Some(View::Related(related, asked))
     }
 
     fn reload(&mut self, cx: &mut Context<Self>) {
@@ -305,12 +326,8 @@ impl Workshop {
             cx,
             move |_| -> Found {
                 match view {
-                    View::Search(asked) => app
-                        .browse_search(&asked, offset, count)
-                        .map(|results| (results, String::new())),
-                    View::Related(which, id, picked) => app
-                        .browse_related(&id, which, &picked)
-                        .map(|results| (results, app.browse_title(&id))),
+                    View::Search(asked) => app.browse_search(&asked, offset, count),
+                    View::Related(related, asked) => app.browse_related(&related, &asked),
                 }
             },
             move |workshop, found, cx| workshop.arrived(found, append, offset + count, cx),
@@ -320,7 +337,7 @@ impl Workshop {
 
     fn arrived(&mut self, found: Found, append: bool, reached: usize, cx: &mut Context<Self>) {
         match found {
-            Ok((mut results, title)) => {
+            Ok(mut results) => {
                 self.problem.clear();
                 if let Some(sidebar) = results.sidebar.take() {
                     self.sidebar = Rc::new(sidebar);
@@ -341,9 +358,6 @@ impl Workshop {
                     );
                 } else {
                     *rows = results.rows;
-                }
-                if let Some((_, _, shown)) = self.related.as_mut() {
-                    *shown = title;
                 }
             }
             Err(problem) if append => {
@@ -412,7 +426,11 @@ impl Workshop {
         }
     }
 
+    /// Changes the search and loads its results. Related filters stay on, so the change applies within them.
     fn ask(&mut self, change: impl FnOnce(&mut Asked), cx: &mut Context<Self>) {
+        if self.related.is_empty() {
+            self.take_up_again();
+        }
         let mut asked = self.asked.clone().unwrap_or_default();
         change(&mut asked);
         let text = asked.text.clone();
@@ -421,40 +439,53 @@ impl Workshop {
         }
         self.notice = None;
         self.asked = Some(asked);
-        self.related = None;
         self.settle_sort();
         let app = super::app(cx);
         if app.browse_opened() {
             self.read_defaults(cx);
         }
-        let asked = self.asked.clone().unwrap_or_default();
-        self.load(View::Search(asked), 0, app.browse_page(), false, cx);
-    }
-
-    fn picked(&self) -> Picked {
-        let asked = self.asked.as_ref();
-        asked.map(|asked| asked.picked.clone()).unwrap_or_default()
-    }
-
-    /// An author's mods stay shown, narrowed; any other list gives way to the search.
-    fn filter(&mut self, change: impl FnOnce(&mut Picked), cx: &mut Context<Self>) {
-        if !matches!(self.related, Some((Related::SameAuthor, ..))) {
-            self.ask(|asked| change(&mut asked.picked), cx);
-            return;
-        }
-        change(&mut self.asked.get_or_insert_with(Asked::default).picked);
         if let Some(view) = self.current_view() {
-            let page = super::app(cx).browse_page();
-            self.load(view, 0, page, false, cx);
+            self.load(view, 0, app.browse_page(), false, cx);
         }
     }
 
+    /// Puts back what the related lists had set aside, whether its text was among it.
+    fn take_up_again(&mut self) -> bool {
+        let Some(aside) = self.set_aside.take() else {
+            return false;
+        };
+        self.collections = aside.collections && self.key_mode;
+        let Some(text) = aside.text else {
+            return false;
+        };
+        self.asked.get_or_insert_with(Asked::default).text = text;
+        true
+    }
+
+    fn filter(&mut self, change: impl FnOnce(&mut Picked), cx: &mut Context<Self>) {
+        self.ask(|asked| change(&mut asked.picked), cx);
+    }
+
+    /// Items named by id or link are looked for in the whole Workshop.
     pub fn search(&mut self, text: String, cx: &mut Context<Self>) {
+        if !Query::parse(&text).ids.is_empty() {
+            self.leave_related();
+        }
+        if let Some(aside) = self.set_aside.as_mut() {
+            aside.text = None;
+        }
         self.ask(|asked| asked.text = text, cx);
+    }
+
+    /// For a search of its own, which what was set aside has no part in.
+    fn leave_related(&mut self) {
+        self.related.clear();
+        self.set_aside = None;
     }
 
     pub fn browse(&mut self, text: String, cx: &mut Context<Self>) {
         self.select(String::new(), cx);
+        self.leave_related();
         self.search(text, cx);
     }
 
@@ -477,6 +508,7 @@ impl Workshop {
     }
 
     fn clear_all(&mut self, cx: &mut Context<Self>) {
+        self.related.clear();
         self.filter(|picked| *picked = Picked::default(), cx);
     }
 
@@ -486,22 +518,21 @@ impl Workshop {
     }
 
     fn show_collections(&mut self, on: bool, cx: &mut Context<Self>) {
+        if on && !std::mem::take(&mut self.related).is_empty() {
+            self.take_up_again();
+        }
         self.collections = on;
-        let Some(mut asked) = self.asked.clone() else {
+        if self.asked.is_none() {
             return;
-        };
-        asked.collections = on;
-        self.asked = Some(asked.clone());
-        self.related = None;
-        let page = super::app(cx).browse_page();
-        self.load(View::Search(asked), 0, page, false, cx);
+        }
+        self.ask(|asked| asked.collections = on, cx);
     }
 
     fn want_more(&mut self, cx: &mut Context<Self>) {
         let Some(asked) = self
             .asked
             .clone()
-            .filter(|_| self.more && !self.searching && self.related.is_none())
+            .filter(|_| self.more && !self.searching && self.related.is_empty())
         else {
             return;
         };
@@ -509,21 +540,67 @@ impl Workshop {
         self.load(View::Search(asked), offset, page, true, cx);
     }
 
+    /// Adds this list to the related lists already shown, keeping any text typed while they were
+    /// on. A new author replaces the previous one: without a key, authors are matched by their
+    /// whole text, so two of them would share no mods. "Requires" and collections replace every
+    /// other list, since they rarely share mods with one.
     fn show_related(&mut self, id: String, which: Related, cx: &mut Context<Self>) {
-        if self.related.is_none() {
+        if self.related.is_empty() {
             self.search_loaded = self.rows.len();
         }
-        self.related = Some((which, id.clone(), String::new()));
-        let page = super::app(cx).browse_page();
-        self.load(View::Related(which, id, self.picked()), 0, page, false, cx);
+        let name = self.title_of(&id);
+        self.related.retain(|(other, of, _)| match which {
+            Related::Requires | Related::Collection => false,
+            Related::SameAuthor => *other != which,
+            Related::NeededBy => *other != which || *of != id,
+        });
+        let alone = self.related.is_empty();
+        self.related.push((which, id, name));
+        let asked = self.asked.get_or_insert_with(Asked::default);
+        let text = match alone {
+            true => std::mem::take(&mut asked.text),
+            false => String::new(),
+        };
+        let aside = self.set_aside.get_or_insert(SetAside {
+            text: Some(String::new()),
+            collections: self.collections,
+        });
+        if !text.is_empty() {
+            aside.text = Some(text);
+        }
+        self.collections = false;
+        self.ask(|_| {}, cx);
     }
 
-    fn back(&mut self, cx: &mut Context<Self>) {
-        if self.related.take().is_none() {
+    fn title_of(&self, id: &str) -> String {
+        let opened = self.opened.shown.as_ref().map(|shown| &shown.row);
+        let mut known = opened.into_iter().chain(self.rows.iter());
+        let row = known.find(|row| row.id == id);
+        row.map(|row| row.title.clone()).unwrap_or_default()
+    }
+
+    /// The search is taken up again once the last of them is left.
+    fn leave(&mut self, at: usize, cx: &mut Context<Self>) {
+        if at >= self.related.len() {
             return;
         }
-        let count = self.search_loaded.max(super::app(cx).browse_page());
-        let asked = self.asked.get_or_insert_with(Asked::default).clone();
+        self.related.remove(at);
+        if !self.related.is_empty() {
+            self.ask(|_| {}, cx);
+            return;
+        }
+        let page = super::app(cx).browse_page();
+        let count = match self.take_up_again() {
+            true => self.search_loaded.max(page),
+            false => page,
+        };
+        self.asked.get_or_insert_with(Asked::default);
+        self.settle_sort();
+        let asked = self.asked.clone().unwrap_or_default();
+        if self.field.read(cx).text() != asked.text {
+            self.field
+                .update(cx, |field, cx| field.set_text(&asked.text, cx));
+        }
         self.load(View::Search(asked), 0, count, false, cx);
     }
 
@@ -625,7 +702,7 @@ fn related_said(which: Related, id: &str, title: &str) -> Sentence {
     match which {
         Related::Requires => say!("Requirements for {}", name),
         Related::NeededBy => say!("Mods that need {}", name),
-        Related::SameAuthor => say!("More by the author of {}", name),
+        Related::SameAuthor => say!("Same author as {}", name),
         Related::Collection => say!("In the collection {}", name),
     }
 }

@@ -7,7 +7,7 @@ use crate::ui::field::Field;
 use crate::ui::menu::{self, Entry};
 use crate::ui::rows::{bar, rows};
 use crate::ui::theme::{self, Theme};
-use crate::ui::widgets::{TextSized, empty_state, label, notice};
+use crate::ui::widgets::{TextSized, empty_state, label};
 use crate::words::put;
 use crate::workspace::browse::Row;
 use gpui::{
@@ -136,27 +136,6 @@ impl Workshop {
             .into_any_element()
     }
 
-    fn banner(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let (which, id, title) = self.related.as_ref()?;
-        let said = put(&related_said(*which, id, title));
-        Some(
-            notice(theme.colours.focus)
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(theme::GAP)
-                        .p(theme::GAP_SMALL)
-                        .child(fill_text(theme, theme.body(), theme.colours.ink, said))
-                        .child(
-                            Btn::new("workshop-back", put(&say!("Back to results")))
-                                .on_click(cx.listener(|w, _, _, cx| w.back(cx))),
-                        ),
-                )
-                .into_any_element(),
-        )
-    }
-
     fn sort_button(&self, cx: &mut Context<Self>) -> Btn {
         let me = cx.entity().downgrade();
         let sorts: Vec<(&'static str, String, bool)> = self
@@ -185,7 +164,7 @@ impl Workshop {
             })
     }
 
-    fn chips(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    fn chips(&self, theme: &Theme, layout: Layout, cx: &mut Context<Self>) -> AnyElement {
         let c = &theme.colours;
         let facets = self.sidebar.clone();
         let tone = |name: &str| match name {
@@ -210,10 +189,22 @@ impl Workshop {
                 None => shown,
             }
         });
+        let related = self.related.iter().enumerate();
+        let related = related.map(|(at, (which, id, name))| {
+            Chip::new(put(&related_said(*which, id, name)))
+                .icon("x")
+                .tip(put(&say!("Remove this filter")))
+                .max_width(layout.results_width)
+                .on_click(
+                    ("related-chip", at),
+                    cx.listener(move |w, _, _, cx| w.leave(at, cx)),
+                )
+        });
         div()
             .flex()
             .flex_wrap()
             .gap(theme::GAP_SMALL)
+            .children(related)
             .children(filters)
             .when(facets.searched, |d| {
                 d.child(Chip::new(put(&say!("Clear search"))).icon("x").on_click(
@@ -221,7 +212,7 @@ impl Workshop {
                     cx.listener(|w, _, _, cx| w.search(String::new(), cx)),
                 ))
             })
-            .when(facets.filtered, |d| {
+            .when(facets.filtered || !self.related.is_empty(), |d| {
                 d.child(
                     Chip::new(put(&say!("Clear filters")))
                         .icon("x")
@@ -415,7 +406,9 @@ impl Workshop {
                         })
                         .child(self.sort_button(cx)),
                 )
-                .child(self.chips(theme, cx))
+            })
+            .when(found || !self.related.is_empty(), |d| {
+                d.child(self.chips(theme, layout, cx))
             })
             .child(area)
             .into_any_element()
@@ -558,7 +551,6 @@ impl Render for Workshop {
                     .p(theme::GAP_WIDE)
                     .gap(theme::GAP_LARGE)
                     .child(self.search_row(&theme, layout, window, cx))
-                    .children(self.banner(&theme, cx))
                     .child(
                         div()
                             .flex()

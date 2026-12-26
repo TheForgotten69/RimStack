@@ -14,6 +14,7 @@ use crate::base::error::Error;
 use crate::rimworld::workshop::{self, Details};
 use crate::rimworld::workshopindex::{Entry, Index, REAL_VERSION};
 use crate::rimworld::workshopsearch::{Counts, Filters, Order, Page, Query};
+use crate::rimworld::workshopsweep::Record;
 use std::sync::Arc;
 
 pub const MOST_TRENDING_DAYS: u8 = 7;
@@ -71,6 +72,9 @@ pub trait Browse: Send + Sync {
     /// What the source knows of a mod without asking: `requires` is as published, known or not.
     fn entry(&self, id: &str) -> Option<Entry>;
 
+    /// What it knows without asking of a mod's subscribers and dates, which a list is sorted by.
+    fn figures(&self, id: &str) -> Option<Record>;
+
     fn app_name(&self, app_id: &str) -> Option<String>;
 
     fn sorts(&self) -> Vec<Sort>;
@@ -119,7 +123,7 @@ pub(super) fn cache_sorts(index: &Index) -> Vec<Sort> {
     sorts
 }
 
-pub(super) fn order_of(sort: Sort) -> Order {
+pub fn order_of(sort: Sort) -> Order {
     match sort {
         Sort::MostSubscribed => Order::Subscribed,
         Sort::LastUpdated => Order::Updated,
@@ -170,6 +174,10 @@ impl Browse for Cache {
 
     fn entry(&self, id: &str) -> Option<Entry> {
         self.index.get(id)
+    }
+
+    fn figures(&self, id: &str) -> Option<Record> {
+        self.index.figures(id)
     }
 
     fn app_name(&self, app_id: &str) -> Option<String> {
