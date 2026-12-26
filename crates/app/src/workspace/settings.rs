@@ -71,6 +71,10 @@ const SHIPPED: &[(&str, &str)] = &[
         include_str!("../../assets/languages/Русский.json"),
     ),
     ("한국어", include_str!("../../assets/languages/한국어.json")),
+    (
+        "简体中文",
+        include_str!("../../assets/languages/简体中文.json"),
+    ),
 ];
 
 const EVERY_TEXT: &str = include_str!("../../assets/words.json");
