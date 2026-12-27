@@ -274,6 +274,8 @@ impl Workshop {
                 .children(removal.map(acts::removal_button))
                 .into_any_element(),
         );
+        // With a key they are found by who uploaded the item, known without a name.
+        let by_author = row.author.is_some() || (self.key_mode && !shown.collection);
         let related = |key: &'static str, text: String, tip: Option<String>, which: Related| {
             let id = id.clone();
             let button = Btn::new(key, text)
@@ -300,7 +302,7 @@ impl Workshop {
                     Some(put(&say!("Mods that require this mod"))),
                     Related::NeededBy,
                 ))
-                .when(row.author.is_some(), |d| {
+                .when(by_author, |d| {
                     d.child(related(
                         "details-same-author",
                         put(&say!("Same author")),

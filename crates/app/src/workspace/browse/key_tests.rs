@@ -386,7 +386,11 @@ fn with_a_key_the_filters_narrow_an_author_s_mods_by_steam_s_own_tags() {
     let (_tmp, app, _steam) = keyed();
     app.check_and_keep(SECRET).unwrap();
     let all = |picked: &Picked| -> Vec<String> {
-        let found = app.browse_related("3100000002", Related::SameAuthor, picked);
+        let asked = Asked {
+            picked: picked.clone(),
+            ..Asked::default()
+        };
+        let found = app.browse_related(&[(Related::SameAuthor, "3100000002".into())], &asked);
         found.unwrap().rows.into_iter().map(|r| r.id).collect()
     };
     let mut picked = Picked::default();
@@ -397,4 +401,54 @@ fn with_a_key_the_filters_narrow_an_author_s_mods_by_steam_s_own_tags() {
     picked.tag("1.5", false);
     let others: Vec<String> = mods.into_iter().filter(|id| id != "3100000001").collect();
     assert_eq!(all(&picked), others);
+}
+
+#[test]
+fn a_text_narrows_a_related_list_and_an_author_s_has_the_mod_asked_from() {
+    let (_tmp, app) = installed();
+    let app = app.browsing_fixture(true);
+    let found = |text: &str, which: Related| {
+        let asked = Asked {
+            text: text.into(),
+            ..Asked::default()
+        };
+        let found = app
+            .browse_related(&[(which, "3100000002".into())], &asked)
+            .unwrap();
+        let ids: Vec<String> = found.rows.into_iter().map(|r| r.id).collect();
+        (ids, found.sidebar)
+    };
+    assert_eq!(found("extras", Related::SameAuthor).0, ["3100000002"]);
+    let (storage, sidebar) = found("STORAGE", Related::SameAuthor);
+    assert_eq!(storage, ["3100000002", "3100000001"]);
+    assert!(sidebar.unwrap().searched);
+    assert!(found("hauling", Related::SameAuthor).0.is_empty());
+    let mut whole = found("", Related::Requires).0;
+    whole.sort();
+    assert_eq!(whole, [HARMONY, "3100000001"]);
+    assert_eq!(found("better", Related::Requires).0, ["3100000001"]);
+    assert!(found("hauling", Related::NeededBy).0.is_empty());
+}
+
+#[test]
+fn mods_you_have_are_hidden_from_related_lists_when_asked() {
+    let (tmp, app) = installed();
+    let app = app.browsing_fixture(true);
+    let about = tmp.path().join("workshop/3100000001/About");
+    std::fs::create_dir_all(&about).unwrap();
+    let said = "<ModMetaData><packageId>have.storage</packageId></ModMetaData>";
+    std::fs::write(about.join("About.xml"), said).unwrap();
+    app.rescan();
+    assert!(app.installed_workshop().contains("3100000001"));
+    let mut asked = Asked::default();
+    asked.picked.hide_installed = true;
+    let found = |id: &str, which: Related| {
+        let found = app.browse_related(&[(which, id.into())], &asked).unwrap();
+        let mut ids: Vec<String> = found.rows.into_iter().map(|r| r.id).collect();
+        ids.sort();
+        ids
+    };
+    assert_eq!(found("3100000002", Related::Requires), [HARMONY]);
+    let needing = found(HARMONY, Related::NeededBy);
+    assert_eq!(needing, ["3100000002", "3100000003", "3100000004"]);
 }

@@ -2,7 +2,7 @@
 //! `[Workshop id, title, author|null, package id|null, [tags], [required Workshop ids], [required DLC app ids]]`.
 //! After them, one line per expansion: `[Steam app id, name]`. A file without these lines reads as before.
 
-use super::workshopsweep::Sweep;
+use super::workshopsweep::{Record, Sweep};
 use crate::base::error::Error;
 use crate::base::versions;
 
@@ -314,6 +314,17 @@ impl Index {
 
     pub(super) fn stat(&self, at: usize) -> Stat {
         self.stats.get(at).copied().unwrap_or_default()
+    }
+
+    /// What its item is sorted by, its subscribers and dates, and nothing else of its record.
+    pub fn figures(&self, id: &str) -> Option<Record> {
+        let stat = self.stats.get(self.position(id)?)?;
+        Some(Record {
+            subscriptions: stat.subscriptions.into(),
+            created: stat.created.into(),
+            updated: stat.updated.into(),
+            ..Record::default()
+        })
     }
 
     pub(super) fn incompatible(&self, at: usize) -> bool {

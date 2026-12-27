@@ -12,6 +12,7 @@ use crate::rimworld::steamapi::{
 use crate::rimworld::workshop::Details;
 use crate::rimworld::workshopindex::{Entry, Index};
 use crate::rimworld::workshopsearch::{Counts, Order, Page};
+use crate::rimworld::workshopsweep::Record;
 use serde_json::Value;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Instant;
@@ -384,6 +385,18 @@ impl Browse for Steam {
         }
         let details = self.state().memory.get(id)?;
         Some(Entry::of(&details))
+    }
+
+    fn figures(&self, id: &str) -> Option<Record> {
+        if let Some(details) = self.state().memory.get(id) {
+            return Some(Record {
+                subscriptions: details.subscriptions,
+                created: details.created,
+                updated: details.updated,
+                ..Record::default()
+            });
+        }
+        self.index.as_ref()?.figures(id)
     }
 
     fn app_name(&self, app_id: &str) -> Option<String> {

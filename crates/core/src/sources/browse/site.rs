@@ -8,6 +8,7 @@ use crate::rimworld::paths::APP_ID;
 use crate::rimworld::workshop::{self, Details, number};
 use crate::rimworld::workshopindex::{Entry, Index};
 use crate::rimworld::workshopsearch::{Counts, Page};
+use crate::rimworld::workshopsweep::Record;
 use crate::said;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -268,6 +269,10 @@ impl Browse for Site {
             },
             None => seen,
         })
+    }
+
+    fn figures(&self, id: &str) -> Option<Record> {
+        self.index.as_ref()?.figures(id)
     }
 
     fn app_name(&self, app_id: &str) -> Option<String> {

@@ -9,11 +9,11 @@ use rimstack_core::mods::library::{Installed, Library, ModId};
 use rimstack_core::rimworld::paths::Source;
 use rimstack_core::rimworld::workshop::{self, Details};
 use rimstack_core::rimworld::workshopindex::{self, Entry, Index};
-use rimstack_core::rimworld::workshopsearch::{Order, Query};
+use rimstack_core::rimworld::workshopsearch::Query;
 use rimstack_core::rimworld::workshopsweep::{self, Sweep};
 pub use rimstack_core::sources::browse::Sort;
 use rimstack_core::sources::browse::{
-    Browse, Cache, Canned, Failure, Fixture, Pages, Request, Site,
+    Browse, Cache, Canned, Failure, Fixture, Pages, Request, Site, order_of,
 };
 use rimstack_core::sources::previews;
 use std::collections::{HashMap, HashSet};
@@ -50,6 +50,8 @@ pub enum Related {
 pub struct Defaults {
     pub key_mode: bool,
     pub sorts: Vec<Sort>,
+    /// Those a related list can be put in, by what is kept of the Workshop.
+    pub related_sorts: Vec<Sort>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -223,6 +225,10 @@ impl App {
                 true => self.browse_source().sorts(),
                 false => Vec::new(),
             },
+            related_sorts: match opened || key_mode {
+                true => self.kept_source().sorts(),
+                false => Vec::new(),
+            },
         }
     }
 
@@ -353,65 +359,73 @@ impl App {
         })
     }
 
-    /// What was picked in the filters narrows an author's mods alone: a mod's requirements, what
-    /// needs it and a collection are given whole.
+    /// The mods in every list of `related`, each of an item by its id, narrowed by what was typed
+    /// and picked in the filters. An author's mods have the one asked from among them.
     pub fn browse_related(
         &self,
-        id: &str,
-        which: Related,
-        picked: &Picked,
+        related: &[(Related, String)],
+        asked: &Asked,
     ) -> Result<Results, Error> {
         let source = self.browse_source();
-        let ids = match which {
-            Related::Requires => source.requires(id)?,
-            Related::NeededBy => source.needed_by(id)?,
-            Related::SameAuthor => source.same_author(id)?,
-            Related::Collection => source.collection_items(&[id.to_string()])?,
-        };
-        let (ids, sidebar) = match which {
-            Related::SameAuthor => {
-                let (ids, sidebar) = self.narrowed(&*source, ids, picked);
-                (ids, Some(sidebar))
-            }
-            _ => (ids, None),
-        };
+        let mut lists = related.iter().map(|(which, id)| match which {
+            Related::Requires => source.requires(id),
+            Related::NeededBy => source.needed_by(id),
+            Related::SameAuthor => source.same_author(id).map(|mut ids| {
+                ids.insert(0, id.clone());
+                ids
+            }),
+            Related::Collection => source.collection_items(std::slice::from_ref(id)),
+        });
+        let mut ids = lists.next().unwrap_or_else(|| Ok(Vec::new()))?;
+        for list in lists {
+            let list: HashSet<String> = list?.into_iter().collect();
+            ids.retain(|id| list.contains(id));
+        }
+        let (ids, sidebar) = self.narrowed(&*source, ids, asked);
         let rows = self.rows_of(&*source, &ids);
         Ok(Results {
             total: rows.len(),
             more: false,
             rows,
             notice: None,
-            sidebar,
+            sidebar: Some(sidebar),
         })
     }
 
-    /// Those of `ids` the filters keep, in their order, and the filters counted over `ids`.
+    /// Those of `ids` the text and the filters keep, sorted, and the filters counted over `ids`.
     fn narrowed(
         &self,
         source: &dyn Browse,
         ids: Vec<String>,
-        picked: &Picked,
+        asked: &Asked,
     ) -> (Vec<String>, Sidebar) {
+        let picked = &asked.picked;
         let filters = picked.filters(
             picked.hide_unowned.then(|| self.owned_dlc()),
             picked
                 .hide_installed
                 .then(|| self.installed_workshop().into_iter().collect()),
         );
+        let figures = ids
+            .iter()
+            .filter_map(|id| Some((id.parse().ok()?, source.figures(id)?)));
+        let figures = Sweep {
+            records: figures.collect(),
+            ..Sweep::default()
+        };
         let among = Index::new(ids.iter().filter_map(|id| source.entry(id)).collect());
-        let everything = Query::default();
-        let kept = among.search(&everything, &filters, Order::Newest, 0, ids.len());
+        let among = among.with_sweep(&figures);
+        let query = Query::parse(&asked.text);
+        let kept = among.search(&query, &filters, order_of(asked.sort), 0, ids.len());
         let sidebar = Sidebar::of(
-            Some(&among.counts(&everything, &filters)),
+            Some(&among.counts(&query, &filters)),
             &source.catalog(),
             picked,
             self.paths().game_version.as_deref(),
-            false,
+            !asked.text.trim().is_empty(),
             kept.total,
         );
-        let kept: HashSet<String> = kept.ids.into_iter().collect();
-        let ids = ids.into_iter().filter(|id| kept.contains(id)).collect();
-        (ids, sidebar)
+        (kept.ids, sidebar)
     }
 
     /// Slow on the first ask of an id, when Steam is asked; no lock is held meanwhile.
@@ -467,11 +481,6 @@ impl App {
             self.rows_of(&*source, &requires),
             now_secs(),
         ))
-    }
-
-    pub fn browse_title(&self, id: &str) -> String {
-        let found = self.browse_source().entry(id);
-        found.map_or_else(|| id.to_string(), |entry| entry.title)
     }
 
     /// `each` hears every id once, with `None` when it has no preview; it stops the rest by
